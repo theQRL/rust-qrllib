@@ -41,7 +41,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Update release PR
-        uses: release-plz/action@c90109f53ad55b8da0c782bc022c81dbebe7781e # v0.5
+        uses: release-plz/action@712f6a01d116fa25d41ba6501e31d5a878d1eea7 # v0.5
         with:
           command: release-pr
         env:
@@ -81,7 +81,7 @@ jobs:
 
       - name: Run release-plz
         id: release-plz
-        uses: release-plz/action@c90109f53ad55b8da0c782bc022c81dbebe7781e # v0.5
+        uses: release-plz/action@712f6a01d116fa25d41ba6501e31d5a878d1eea7 # v0.5
         with:
           command: release
         env:
@@ -245,7 +245,7 @@ jobs:
           version: v0.14.0
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24.13.0'
 
