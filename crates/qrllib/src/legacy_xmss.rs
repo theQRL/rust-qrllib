@@ -2,8 +2,8 @@ use crate::{
     bin_to_mnemonic,
     error::{QrllibError, Result},
     xmss::{
-        XMSS_MAX_HEIGHT, XMSS_PUBLIC_KEY_SIZE, XMSS_SEED_SIZE, Xmss, XmssHashFunction, XmssHeight,
-        get_xmss_height_from_sig_size, verify_xmss,
+        XMSS_MAX_HEIGHT, XMSS_MAX_SIGNATURE_SIZE, XMSS_PUBLIC_KEY_SIZE, XMSS_SEED_SIZE, Xmss,
+        XmssHashFunction, XmssHeight, get_xmss_height_from_sig_size, verify_xmss,
     },
 };
 use sha2::{Digest, Sha256};
@@ -232,9 +232,9 @@ impl LegacyXmssWallet {
 
     /// Generate a brand-new legacy XMSS wallet from fresh OS randomness.
     ///
-    /// go-qrllib CIPH-QRLLIB-3: `SHAKE_128` is a QRL-specific,
-    /// pre-standardisation XMSS hash option with a reduced quantum-security
-    /// margin. It has no RFC 8391 or SP 800-208 parameter-set identifier and is
+    /// go-qrllib CIPH-QRLLIB-3: `SHAKE_128` (SHAKE128 with a 32-byte output,
+    /// the hash of the RFC 8391 XMSS-SHAKE_h_256 family) has a reduced
+    /// quantum-security margin. It is not approved by NIST SP 800-208 and is
     /// retained solely for compatibility with existing v1 addresses. New
     /// issuance is therefore refused under it — use `SHAKE_256` or `SHA2_256`.
     /// Reconstructing an
@@ -338,6 +338,10 @@ pub fn verify_legacy_xmss(
     signature: &[u8],
     extended_public_key: [u8; LEGACY_XMSS_EXTENDED_PUBLIC_KEY_SIZE],
 ) -> bool {
+    // Checked at full width before the length is narrowed to `u32`.
+    if signature.len() > XMSS_MAX_SIGNATURE_SIZE {
+        return false;
+    }
     let Ok(height) = get_xmss_height_from_sig_size(signature.len() as u32, 16) else {
         return false;
     };
@@ -667,6 +671,16 @@ mod tests {
             assert!(verify_legacy_xmss(&message, &signature, epk));
             assert!(is_valid_xmss_address(address));
             (message, signature, epk, address)
+        }
+
+        /// A signature longer than the tallest tree's does not verify, even with
+        /// a valid signature at the front.
+        #[test]
+        fn verify_rejects_signature_longer_than_max_size() {
+            let (message, signature, epk, _) = fixture();
+            let mut over = signature;
+            over.resize(crate::xmss::XMSS_MAX_SIGNATURE_SIZE + 1, 0);
+            assert!(!verify_legacy_xmss(&message, &over, epk));
         }
 
         /// Byte 2 of the extended public key is ignored on verify and zeroed in the

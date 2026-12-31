@@ -13,6 +13,20 @@ pub struct Seed([u8; SEED_SIZE]);
 #[derive(Clone)]
 pub struct ExtendedSeed([u8; EXTENDED_SEED_SIZE]);
 
+/// Decodes hex that encodes secret seed material.
+///
+/// The bytes are decoded into a buffer that is wiped on drop, on the error
+/// path too: the digits ahead of a malformed character are already decoded
+/// by the time the error is found (go-qrllib registers its wipe before the
+/// error check for the same reason). Every failure is the sanitized
+/// [`QrllibError::InvalidHexSeed`], because `hex::FromHexError` echoes the
+/// offending input character.
+pub(crate) fn decode_hex_secret(value: &str) -> Result<Zeroizing<Vec<u8>>> {
+    let mut bytes = Zeroizing::new(vec![0_u8; value.len() / 2]);
+    hex::decode_to_slice(value, bytes.as_mut_slice()).map_err(|_| QrllibError::InvalidHexSeed)?;
+    Ok(bytes)
+}
+
 pub(crate) fn trim_hex_prefix(value: &str) -> &str {
     value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")).unwrap_or(value)
 }
@@ -88,9 +102,7 @@ impl Seed {
         // input character — the input is secret seed material (CIPH-RUSTQRL-3).
         // Wrap the decoded buffer in `Zeroizing` so the transient secret seed is
         // wiped on drop (CIPH-RUSTQRL-2 / go CIPH-QRLLIB-4).
-        let bytes = Zeroizing::new(
-            hex::decode(trim_hex_prefix(value)).map_err(|_| QrllibError::InvalidHexSeed)?,
-        );
+        let bytes = decode_hex_secret(trim_hex_prefix(value))?;
         Self::from_bytes(&bytes)
     }
 
@@ -160,9 +172,7 @@ impl ExtendedSeed {
         // Sanitized sentinel rather than the echoing `hex::FromHexError` — the
         // extended seed embeds secret seed material (CIPH-RUSTQRL-3). The decoded
         // buffer is wiped on drop (CIPH-RUSTQRL-2 / go CIPH-QRLLIB-4).
-        let bytes = Zeroizing::new(
-            hex::decode(trim_hex_prefix(value)).map_err(|_| QrllibError::InvalidHexSeed)?,
-        );
+        let bytes = decode_hex_secret(trim_hex_prefix(value))?;
         Self::from_bytes(&bytes)
     }
 
@@ -225,5 +235,37 @@ impl ExtendedSeed {
 impl Drop for ExtendedSeed {
     fn drop(&mut self) {
         self.zeroize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_hex_secret, trim_hex_prefix};
+    use crate::error::QrllibError;
+
+    #[test]
+    fn decode_hex_secret_decodes_well_formed_hex() {
+        assert_eq!(decode_hex_secret("").expect("empty").as_slice(), &[] as &[u8]);
+        assert_eq!(
+            decode_hex_secret("00ffAb10").expect("hex").as_slice(),
+            &[0x00, 0xff, 0xab, 0x10]
+        );
+    }
+
+    /// Malformed input is the sanitized sentinel whatever the cause, so the
+    /// error never echoes a character of the secret.
+    #[test]
+    fn decode_hex_secret_reports_only_the_sanitized_error() {
+        for bad in ["0", "abc", "zz", "00ffzz", "00 ff", "0x00ff", "00ff\n"] {
+            assert!(matches!(decode_hex_secret(bad), Err(QrllibError::InvalidHexSeed)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn trim_hex_prefix_removes_at_most_one_prefix() {
+        assert_eq!(trim_hex_prefix("0xab"), "ab");
+        assert_eq!(trim_hex_prefix("0Xab"), "ab");
+        assert_eq!(trim_hex_prefix("ab"), "ab");
+        assert_eq!(trim_hex_prefix("0x0Xab"), "0Xab");
     }
 }

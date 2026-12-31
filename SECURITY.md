@@ -111,6 +111,8 @@ Every secret-bearing public type — `Seed`, `ExtendedSeed`, `MlDsa87`, `Sphincs
 
 Accessor methods that return owned secret bytes (`seed`, `secret_key`, `secret_key_bytes`) return `zeroize::Zeroizing<T>`, so caller-held copies inherit the same drop-clear semantics. The owned wrapper dereferences transparently to the underlying byte array or `Vec<u8>` and works unchanged with `hex::encode`, `Sha256::digest`, `.iter()`, and the library's verify helpers.
 
+Hex-encoded seeds (`Seed::from_hex`, `ExtendedSeed::from_hex`, `MlDsa87::from_hex_seed`, and the SPHINCS+ signer and wallet hex constructors) are decoded into a buffer that is wiped on drop, including when the input is malformed and only a prefix was decoded. Every decode failure is `QrllibError::InvalidHexSeed`, which does not echo input characters.
+
 After an explicit `.zeroize()`, a signer that is still reachable will not produce a bogus signature from the all-zero key: `sign`, `sign_attached`, and the `*_with_secret_key` free functions return `QrllibError::MlDsaSecretKeyZeroized` / `SphincsPlusSecretKeyZeroized` / `XmssSecretKeyZeroized`.
 
 #### Guarantee boundary
@@ -140,7 +142,7 @@ Every exported function in `crates/qrllib/src/` is documented with the precondit
 | Wrong-size buffer inputs | Length-validating constructors return `Err(QrllibError::Invalid*Size(actual, expected))` rather than panicking; the variant names are stable. |
 | Parameter-set identifiers | `WalletType`, `XmssHashFunction`, `XmssHeight` are sum-type enums / validated newtypes constructed via `TryFrom<u8>` / `new(value)`; invalid bytes return typed errors (`QrllibError::UnknownWalletType`, `QrllibError::InvalidXmssHashFunction`, `QrllibError::InvalidXmssHeight`). There is no safe-Rust way to construct an out-of-range instance. |
 | Wallet issuance gating | Every `SphincsPlus256sWallet` constructor returns `Err(QrllibError::WalletTypeNotIssuable(...))` unless `experimental-sphincsplus-issuance` (or `cfg(test)`) is set (TOB-QRLLIB-4). `WalletType::SphincsPlus256s` is `is_valid() == is_issuable() == is_verifiable() == false`, so `Descriptor::is_valid()` rejects the SPHINCS+ descriptor and `get_address` / `ExtendedSeed` / `verify_sphincsplus_wallet_signature` refuse it, matching go-qrllib's `wallettype` and `descriptor` gates. |
-| XMSS verify preconditions | `verify_xmss` / `verify_xmss_with_custom_wots_param_w` return `false` for a public key that is not exactly 64 bytes (`root \|\| pub_seed`; trailing bytes no longer alias one key) and for a WOTS `w` outside {4, 16, 256}. An invalid hash function is unrepresentable (see TOB-QRLLIB-13 below). WOTS parameters match `w` exactly against {4, 16, 256} (`QrllibError::InvalidXmssWotsParameter`), so `get_xmss_height_from_sig_size` refuses widths such as 5, 17 or 257 whose truncated log2 is 2, 4 or 8. Mirrors go-qrllib's 2026-10 precondition hardening. |
+| XMSS verify preconditions | `verify_xmss` / `verify_xmss_with_custom_wots_param_w` return `false` for a public key that is not exactly 64 bytes (`root \|\| pub_seed`; trailing bytes no longer alias one key) for a WOTS `w` other than 16, for a signature longer than `XMSS_MAX_SIGNATURE_SIZE`, and for a message longer than `XMSS_MAX_MESSAGE_SIZE`. An invalid hash function is unrepresentable (see TOB-QRLLIB-13 below). `get_xmss_height_from_sig_size` likewise refuses every `w` other than 16 with `QrllibError::InvalidXmssWotsParameter`. Mirrors go-qrllib's precondition hardening. |
 | XMSS key-generation preconditions | `XmssHeight` admits h = 2 (even, in `[2, XMSS_MAX_HEIGHT]`), but BDS traversal needs h > k = 2, so `Xmss::initialize_tree` and `initialize_tree_from_expanded_seed` return `QrllibError::InvalidXmssBdsParams` for it; usable heights start at 4. The internal keypair core checks the parameter set, the output buffer lengths (`QrllibError::InvalidXmssKeyLength`) and that the BDS state was built for the same `(h, n, k)` (`QrllibError::InvalidXmssBdsParams`) before writing anything, like go-qrllib's `XMSSFastGenKeyPair`. |
 | v1 descriptor parity (legacy XMSS) | `legacy_xmss` accepts what the v1 (QRL mainnet) node accepted, per qrllib v1.2.4, so every funded v1 address stays migratable: reserved byte 2 is ignored on parse and written as 0, and the address-format nibble is checked only at address derivation (`get_xmss_address_from_pk`, `is_valid_xmss_address`), not in `verify_legacy_xmss`. Tests: `legacy_xmss::tests::v1_mainnet_parity`, shared with go-qrllib's `v1_mainnet_parity_test.go`. |
 | Stateful XMSS index | `Xmss` and `LegacyXmssWallet` do **not** implement `Clone`; accidental duplication that would cause OTS index reuse is a compile error. Index persistence remains the caller's responsibility — see `Xmss::sign` rustdoc and the "XMSS State Management" section above. |
@@ -195,15 +197,15 @@ rules, vectors and byte formats.
 | Public-key validation | `PublicKey::from_bytes` (and `validate_falcon_public_key`, for callers holding raw bytes) rejects weak keys, those under which the verifier would accept a signature anyone can compute. A key `h = a/c` with a small polynomial `a` and a small integer `c` publishes a short basis of its lattice, and rounding a message hash against it gives a signature inside the norm bound; every constant and monomial key is of that form. The rule: with `h` centred, the key is weak if for some integer `c` in `[1, 1024]` the squared norm of the centred coefficients of `c·h`, plus `c²`, is at most `2^30`. Honest keys have `‖c·h‖² ≈ 1.29·10^10` for every `c`; the chance that a generated key is rejected is below `2^-1562`. The same rule runs on the public half of an imported private key and in key generation; the primitive verifier is unchanged. It is sufficient, not complete: a key built as `a/b` for a sparse non-integer `b` is not caught. The rule is integer-only and is applied identically by every QRL client against `crates/qrllib/src/falcon1024/testdata/weak_public_key_vectors.json`. Error: `QrllibError::FalconWeakPublicKey`. |
 | Private-key import | `PrivateKey::from_bytes` recomputes G as the reference `crypto_sign` does and then applies three checks the reference does not: the public half must pass the weak-key rule; (f, g, F, G) must solve `f·G − g·F = q` (an encoding whose F is replaced by `x·F`, `−F` or `f` derives the correct public key but cannot sign); and (f, g) must satisfy the key-generation bounds (squared norm below 16823, Gram-Schmidt norm below 16822.4121). Every key the reference or this crate generates passes. Signing is bounded at 128 attempts and at 2^16 sampler draws per coordinate and returns `QrllibError::FalconSigningFailed` when either bound is hit, so a basis that cannot sign never spins. |
 | Domain separation | None in the primitive: the signed input is the nonce followed by the message, as the round-3 submission defines it. A protocol that signs several kinds of data with one key must prefix its own domain separator. FIPS 206 adds a context string and changes the hashing, so the prefix will need revisiting when the standard is final. |
-| Standard status | Falcon as submitted to round 3 of the NIST competition (specification v1.2), bit for bit with the reference implementation (size constants from PQClean's `api.h`): the full round-3 KAT transcript is rebuilt in the test suite and checked by its SHA-1, go-qrllib's pinned key-derivation and signing-loop digests are reproduced, and CI compares keys and signatures byte for byte with PQClean on amd64 and arm64. Rust never fuses `a * b + c` into one rounding, so the native `f64` sampler rounds as the reference does on every target. FIPS 206 (FN-DSA) is still a draft and is announced to differ from the submission. |
+| Standard status | Falcon as submitted to round 3 of the NIST competition (specification v1.2), bit for bit with the reference implementation (size constants from PQClean's `api.h`): the full round-3 KAT transcript is rebuilt in the test suite and checked by its SHA-1, go-qrllib's pinned key-derivation and signing-loop digests are reproduced, and CI compares keys and signatures byte for byte with PQClean on amd64 and arm64. The Falcon unit tests, including the KAT transcript, also run on riscv64 under qemu. Rust never fuses `a * b + c` into one rounding, so the native `f64` sampler rounds as the reference does on every target. FIPS 206 (FN-DSA) is still a draft and is announced to differ from the submission. |
 | Zeroization | `PrivateKey::zeroize` (also run on drop) wipes the encoded key, the FFT basis and the LDL tree; signing afterwards returns `QrllibError::FalconSecretKeyZeroized` and the public key stays available. The sampler PRNG, the sampler seed and the NTRU solver workspace are wiped when they go out of scope. |
 
 ### XMSS provenance and standards alignment
 
 QRL deployed its XMSS construction before [RFC 8391](https://www.rfc-editor.org/rfc/rfc8391.html)
 was published in May 2018. The eventual RFC specified a construction
-that is closely aligned with QRL for the overlapping SHA2-256 and SHAKE256
-parameter families. In particular, their signature byte layout is compatible,
+that is closely aligned with QRL for the overlapping XMSS-SHA2_h_256
+(`Sha2_256`) and XMSS-SHAKE_h_256 (`Shake128`) parameter families. In particular, their signature byte layout is compatible,
 and RFC 8391 section 3.1.7 permits pseudorandom private-key generation while
 giving `PRF(seed, toByte(i, 32))` as an example. That example matches the
 private WOTS-string derivation retained by QRL.
@@ -217,21 +219,39 @@ profile onto historical keys.
 
 The compatibility surface has explicit boundaries:
 
-- `Sha2_256` and `Shake256` use the RFC 8391 signature construction for the
-  overlapping `n=32` parameter families. The `xmss::rfc8391` module maps the
-  six supported height-10/16/20 OIDs and converts between QRL's three-byte
-  descriptor/public-key convention and the RFC's four-byte OID layout.
+- `Sha2_256` and `Shake128` use the RFC 8391 signature construction for the
+  overlapping `n=32` parameter families (XMSS-SHA2_h_256 and XMSS-SHAKE_h_256;
+  RFC 8391 section 5.3 defines the latter over SHAKE128 with a 32-byte
+  output). The `xmss::rfc8391` module maps the six supported height-10/16/20
+  OIDs and converts between QRL's three-byte descriptor/public-key convention
+  and the RFC's four-byte OID layout. Its verifier rejects a signature whose
+  length is not the one fixed by the tree height the OID declares.
 - The external CI test proves both signing directions against the pinned XMSS
-  reference for `XMSS-SHA2_10_256`: Rust signs and the reference verifies, then
+  reference for `XMSS-SHA2_10_256` and `XMSS-SHAKE_10_256`: Rust signs and the reference verifies, then
   the reference signs from the same 96-byte expanded seed and Rust verifies.
   The adapter maps the other supported OIDs, but the workflow does not claim
   independent reference coverage for every mapped parameter set.
 - QRL's 48-byte seed is SHAKE256-expanded into `SK_SEED || SK_PRF || PUB_SEED`.
   RFC 8391 does not prescribe that outer wallet-seed convention; the interop
   module therefore also accepts the 96 bytes directly.
-- `Shake128` is a pre-standardisation QRL-specific variant with no RFC OID. It
-  remains available only so existing v1 addresses can be parsed, verified, and
-  signed; it is not recommended for new keys.
+- `Shake256` with a 32-byte output has no RFC 8391 OID: the RFC uses SHAKE256
+  only for its 64-byte parameter sets. The interop module neither produces nor
+  consumes `Shake256` keys.
+- `Shake128` is not approved by NIST SP 800-208 and, with a 32-byte output,
+  has a reduced quantum-security margin. It remains available only so existing
+  v1 addresses can be parsed, verified, and signed; it is not recommended for
+  new keys.
+- The verifiers accept the Winternitz parameter `w = 16` only, the single
+  width QRL has used. `verify_xmss`, `verify_legacy_xmss` and
+  `xmss::rfc8391::verify` return `false` for a signature longer than
+  `XMSS_MAX_SIGNATURE_SIZE` (3,140 bytes, the signature of a height-30 tree),
+  checked at full width before any length is narrowed to 32 bits.
+- The `xmss::rfc8391` module is a CI bridge: QRL addresses are verified
+  through `xmss` and the QRL descriptor, not through it.
+- Messages are limited to `XMSS_MAX_MESSAGE_SIZE` (2^32 - 129) bytes, the
+  limit go-qrllib applies: signing a longer message returns
+  `QrllibError::XmssMessageTooLong` without consuming a one-time key, and
+  verifying one returns `false`.
 
 [NIST SP 800-208](https://csrc.nist.gov/pubs/sp/800/208/final), published in
 October 2020, is a later and deliberately stricter profile of stateful
@@ -344,6 +364,7 @@ Rust regression suites cover malformed input, canonicality, KATs, thread-safety 
 - Rust direct dependencies are exact-pinned in `Cargo.toml` and resolved in `Cargo.lock`; CI runs Cargo with `--locked`.
 - Demo npm direct dependencies are exact-pinned in `package.json`; CI installs with `npm ci` from `package-lock.json`.
 - GitHub Actions are pinned by commit SHA with version comments for auditability.
+- The cross-verification references (pq-crystals Dilithium, SPHINCS+ `consistent-basew`, xmss-reference and PQClean) are fetched at pinned commits, the same ones go-qrllib pins.
 - `cargo audit` scans RustSec advisories.
 - `cargo deny` enforces advisories, dependency bans, source policy, and license policy.
 - Dependabot tracks Rust crates, demo npm dependencies, and GitHub Actions.

@@ -46,6 +46,47 @@ jobs:
           METAMORPHIC_EXHAUSTIVE: '1'
         run: cargo test --release --locked --package qrllib --test metamorphic_exhaustive
 
+  falcon1024-riscv64:
+    name: Falcon-1024 on riscv64 (qemu-user)
+    # The Falcon sampler and key generation work in native f64 and must round
+    # as the reference does. amd64 and arm64 are covered by the cross-verify
+    # workflow; this leg runs the Falcon unit tests, including the round-3 KAT
+    # transcript, on a third architecture (go-qrllib runs the same leg).
+    # Pinned so the qemu and cross-toolchain packaging only changes when this
+    # file does: go-qrllib's leg broke when ubuntu-latest moved to 26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: riscv64-linux-gnu-gcc
+      # Test binaries are dynamically linked; -L points qemu at the
+      # cross-compiled libc.
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUNNER: qemu-riscv64 -L /usr/riscv64-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: 1.95.0
+          targets: riscv64gc-unknown-linux-gnu
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install qemu-user and the riscv64 cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
+
+      - name: Run the Falcon-1024 unit tests under qemu-riscv64
+        # Release mode: the emulated suite is too slow unoptimised.
+        run: |
+          cargo test --release --locked -p qrllib --lib \
+            --target riscv64gc-unknown-linux-gnu falcon1024
+
   coverage:
     name: Coverage
     runs-on: ubuntu-latest

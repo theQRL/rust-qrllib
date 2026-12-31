@@ -64,9 +64,10 @@ pub use wallet_type::WalletType;
 #[cfg(any(debug_assertions, feature = "experimental-sphincsplus-issuance"))]
 pub use sphincsplus_wallet::enable_experimental_sphincsplus_issuance_for_testing;
 pub use xmss::{
-    XMSS_MAX_HEIGHT, XMSS_PUBLIC_KEY_SIZE, XMSS_SECRET_KEY_SIZE, XMSS_SEED_SIZE, XMSS_WOTS_PARAM_K,
-    XMSS_WOTS_PARAM_N, XMSS_WOTS_PARAM_W, Xmss, XmssHashFunction, XmssHeight,
-    get_xmss_height_from_sig_size, verify_xmss, verify_xmss_with_custom_wots_param_w,
+    XMSS_MAX_HEIGHT, XMSS_MAX_MESSAGE_SIZE, XMSS_MAX_SIGNATURE_SIZE, XMSS_PUBLIC_KEY_SIZE,
+    XMSS_SECRET_KEY_SIZE, XMSS_SEED_SIZE, XMSS_WOTS_PARAM_K, XMSS_WOTS_PARAM_N, XMSS_WOTS_PARAM_W,
+    Xmss, XmssHashFunction, XmssHeight, get_xmss_height_from_sig_size, verify_xmss,
+    verify_xmss_with_custom_wots_param_w,
 };
 
 pub const ADDRESS_SIZE: usize = 64;

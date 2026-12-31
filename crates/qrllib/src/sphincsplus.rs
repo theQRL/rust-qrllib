@@ -947,9 +947,7 @@ impl SphincsPlus256s {
         // propagating `hex::FromHexError`, whose Display echoes the offending
         // input character — the input is secret seed material (06-2026 audit fix).
         // CIPH-RUSTQRL-2: the decoded buffer is secret seed material; wipe on drop.
-        let bytes = Zeroizing::new(
-            hex::decode(trim_hex_prefix(value)).map_err(|_| QrllibError::InvalidHexSeed)?,
-        );
+        let bytes = crate::seed::decode_hex_secret(trim_hex_prefix(value))?;
         if bytes.len() != SPHINCS_PLUS_256S_CRYPTO_SEED_SIZE {
             return Err(QrllibError::InvalidSphincsSeedSize(
                 bytes.len(),
