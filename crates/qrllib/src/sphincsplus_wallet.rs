@@ -218,9 +218,7 @@ impl SphincsPlus256sWallet {
         // which rejects SPHINCS+. Decode raw and let `from_extended_seed`
         // apply this module's own descriptor rules instead — the same shape
         // as Go's `NewWalletFromHexExtendedSeed`.
-        let bytes = Zeroizing::new(
-            hex::decode(trim_hex_prefix(value)).map_err(|_| QrllibError::InvalidHexSeed)?,
-        );
+        let bytes = crate::seed::decode_hex_secret(trim_hex_prefix(value))?;
         let extended_seed = ExtendedSeed::from_bytes_unchecked(&bytes)?;
         Self::from_extended_seed(extended_seed)
     }

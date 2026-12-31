@@ -9,12 +9,16 @@ These tests verify that `rust-qrllib`'s signature implementations are interopera
 ## Tests
 
 ### ML-DSA-87 (FIPS 204)
-- Reference: https://github.com/pq-crystals/dilithium (current master)
+- Reference: https://github.com/pq-crystals/dilithium pinned to commit
+  `d35ba3fe5449bee3e6d43e1f296c3ca818bd36be` (master; bump deliberately; the
+  commit go-qrllib pins)
 - Tests bidirectional signature verification with context parameter
 - Key sizes: PK=2592, SK=4896, Sig=4627 bytes
 
 ### SPHINCS+ (SHAKE-256s-robust)
-- Reference: https://github.com/sphincs/sphincsplus @ branch `consistent-basew`
+- Reference: https://github.com/sphincs/sphincsplus @ branch `consistent-basew`,
+  pinned to commit `129b72c80e122a22a61f71b5d2b042770890ccee` (bump
+  deliberately; the commit go-qrllib pins)
 - Parameters: PARAMS=sphincs-shake-256s THASH=robust
 - Tests bidirectional signature verification
 - Key sizes: PK=64, SK=128, Seed=96, Sig=29792 bytes
@@ -28,9 +32,13 @@ These tests verify that `rust-qrllib`'s signature implementations are interopera
 - Runs on amd64 and arm64
 - Key sizes: PK=1793, SK=2305, Seed=48, detached Sig <= 1462 bytes
 
-### XMSS (SHA2_10_256) - Bidirectional via the `rfc8391` module
+### XMSS (SHA2_10_256 and SHAKE_10_256) - Bidirectional via the `rfc8391` module
 - Reference: https://github.com/XMSS/xmss-reference @ commit `7793c40`
-- Parameters: XMSS-SHA2_10_256 (OID 0x00000001), height=10, n=32, w=16
+- Parameters: XMSS-SHA2_10_256 (OID 0x00000001) and XMSS-SHAKE_10_256
+  (OID 0x00000007), both height=10, n=32, w=16. RFC 8391 defines
+  XMSS-SHAKE_10_256 over SHAKE128 with a 32-byte output, which is
+  `XmssHashFunction::Shake128` in rust-qrllib. Each harness program takes the
+  set as its one argument, `sha2` (the default) or `shake`, and CI runs both.
 - Tests **bidirectional** verification using
   [`crates/qrllib/src/xmss/rfc8391.rs`](../../crates/qrllib/src/xmss/rfc8391.rs)
   on the `rust-qrllib` side
@@ -42,7 +50,8 @@ These tests verify that `rust-qrllib`'s signature implementations are interopera
 
 QRL deployed XMSS before RFC 8391 was published in May 2018. The
 eventual RFC specified a closely aligned construction for the overlapping
-SHA2-256 and SHAKE256 parameter families, including the signature byte layout.
+XMSS-SHA2_h_256 and XMSS-SHAKE_h_256 (SHAKE128 with a 32-byte output)
+parameter families, including the signature byte layout.
 Its optional pseudorandom private-key-generation example uses the same
 `PRF(seed, toByte(i, 32))` form retained by QRL.
 
@@ -84,9 +93,13 @@ helpers convert public-key encodings. Signature bytes require no conversion.
   `rfc8391` module, asserts that `root || pub_seed` matches byte-for-byte, and
   verifies the signature.
 
-The workflow proves `XMSS-SHA2_10_256`. The interop module maps all six RFC
-8391 `n=32` SHA2/SHAKE parameter OIDs at heights 10, 16, and 20, but this
-workflow does not claim independent reference coverage for all six.
+The workflow proves `XMSS-SHA2_10_256` and `XMSS-SHAKE_10_256`. The interop
+module maps all six RFC 8391 `n=32` SHA2/SHAKE parameter OIDs at heights 10,
+16, and 20 (the SHAKE OIDs 7, 8 and 9 to SHAKE128, as RFC 8391 section 5.3
+specifies), but this workflow does not claim independent reference coverage
+for heights 16 and 20. A unit test also pins the `XMSS-SHAKE_10_256` public
+key and signature that the reference at `7793c40` produces from a fixed
+expanded seed.
 
 **Note**: XMSS is retained for immutable QRL v1 address compatibility and v1 →
 v2 migration. For new wallets, use ML-DSA-87 (FIPS 204).
@@ -113,6 +126,7 @@ v2 migration. For new wallets, use ML-DSA-87 (FIPS 204).
 ```bash
 # ML-DSA-87
 git clone https://github.com/pq-crystals/dilithium.git /tmp/mldsa-ref
+git -C /tmp/mldsa-ref checkout d35ba3fe5449bee3e6d43e1f296c3ca818bd36be  # the commit CI pins
 cd /path/to/rust-qrllib
 cargo run -p qrllib --example mldsa87_sign
 cd /tmp/mldsa-ref/ref
@@ -124,6 +138,7 @@ gcc -DDILITHIUM_MODE=5 -I. -O2 -o /tmp/verify \
 
 # SPHINCS+ (SHAKE-256s-robust)
 git clone --branch consistent-basew https://github.com/sphincs/sphincsplus.git /tmp/sphincs-ref
+git -C /tmp/sphincs-ref checkout 129b72c80e122a22a61f71b5d2b042770890ccee  # the commit CI pins
 cd /path/to/rust-qrllib
 cargo run -p qrllib --example sphincs_sign
 cd /tmp/sphincs-ref/ref
@@ -133,19 +148,21 @@ gcc -DPARAMS=sphincs-shake-256s -DTHASH=robust -I. -O2 -o /tmp/verify \
     fors.c sign.c hash_shake.c thash_shake_robust.c fips202.c randombytes.c
 /tmp/verify
 
-# XMSS (SHA2_10_256) - bidirectional, pinned to the compatible derivation
+# XMSS - bidirectional, pinned to the compatible derivation.
+# SET=sha2 is XMSS-SHA2_10_256; SET=shake is XMSS-SHAKE_10_256.
+SET=sha2
 git clone https://github.com/XMSS/xmss-reference.git /tmp/xmss-ref
 cd /tmp/xmss-ref && git checkout 7793c40
 
 # Forward direction: rust-qrllib signs, reference verifies.
 cd /path/to/rust-qrllib
-cargo run --locked -p qrllib --example xmss_sign
+cargo run --locked -p qrllib --example xmss_sign -- "$SET"
 cd /tmp/xmss-ref
 gcc -Wall -O2 -I. -o /tmp/verify \
     /path/to/rust-qrllib/.github/cross-verify/xmss_verify_ref.c \
     params.c hash.c fips202.c hash_address.c randombytes.c wots.c \
     xmss.c xmss_core.c xmss_commons.c utils.c -lcrypto
-/tmp/verify
+/tmp/verify "$SET"
 
 # Reverse direction: the reference signs from a fixed expanded seed and
 # rust-qrllib verifies. randombytes.c is intentionally omitted because
@@ -155,7 +172,7 @@ gcc -Wall -O2 -I. -o /tmp/sign_ref \
     /path/to/rust-qrllib/.github/cross-verify/xmss_sign_ref.c \
     params.c hash.c fips202.c hash_address.c wots.c \
     xmss.c xmss_core.c xmss_commons.c utils.c -lcrypto
-/tmp/sign_ref
+/tmp/sign_ref "$SET"
 cd /path/to/rust-qrllib
-cargo run --locked -p qrllib --example xmss_verify_reverse
+cargo run --locked -p qrllib --example xmss_verify_reverse -- "$SET"
 ```

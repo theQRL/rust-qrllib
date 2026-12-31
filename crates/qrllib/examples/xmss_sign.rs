@@ -1,4 +1,12 @@
-use std::{fs, process::ExitCode};
+//! Forward-direction XMSS cross-verify signer.
+//!
+//! Usage: `xmss_sign [sha2|shake]`
+//!
+//! `sha2` (the default) signs with XMSS-SHA2_10_256 (RFC 8391 OID 1);
+//! `shake` signs with XMSS-SHAKE_10_256 (OID 7), which RFC 8391 defines
+//! over SHAKE128 with a 32-byte output (`XmssHashFunction::Shake128`).
+
+use std::{env, fs, process::ExitCode};
 
 use qrllib::{XMSS_SEED_SIZE, Xmss, XmssHashFunction, XmssHeight, verify_xmss};
 
@@ -7,6 +15,15 @@ const OFFSET_SK_PRF: usize = OFFSET_SK_SEED + 32;
 const OFFSET_PUB_SEED: usize = OFFSET_SK_PRF + 32;
 
 fn main() -> ExitCode {
+    let (name, hash_function) = match env::args().nth(1).as_deref() {
+        None | Some("sha2") => ("XMSS-SHA2_10_256", XmssHashFunction::Sha2_256),
+        Some("shake") => ("XMSS-SHAKE_10_256", XmssHashFunction::Shake128),
+        Some(other) => {
+            eprintln!("unknown parameter set {other:?} (want sha2 or shake)");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let mut seed = [0_u8; XMSS_SEED_SIZE];
     for (index, byte) in seed.iter_mut().enumerate() {
         *byte = index as u8;
@@ -19,7 +36,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut tree = match Xmss::initialize_tree(height, XmssHashFunction::Sha2_256, &seed) {
+    let mut tree = match Xmss::initialize_tree(height, hash_function, &seed) {
         Ok(tree) => tree,
         Err(error) => {
             eprintln!("initialize error: {error}");
@@ -37,7 +54,7 @@ fn main() -> ExitCode {
     };
     let public_key = tree.public_key();
 
-    if !verify_xmss(XmssHashFunction::Sha2_256, message, &signature, &public_key) {
+    if !verify_xmss(hash_function, message, &signature, &public_key) {
         eprintln!("self-verification failed");
         return ExitCode::FAILURE;
     }
@@ -53,7 +70,7 @@ fn main() -> ExitCode {
         .expect("write sk prf");
     fs::write("/tmp/xmss_pub_seed.bin", tree.public_seed()).expect("write pub seed");
 
-    println!("rust-qrllib XMSS-SHA2_10_256:");
+    println!("rust-qrllib {name}:");
     println!("  PK size:   {} bytes", public_key.len());
     println!("  Sig size:  {} bytes", signature.len());
     println!("  Seed size: {} bytes", seed.len());

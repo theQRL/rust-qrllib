@@ -122,6 +122,11 @@ pub enum QrllibError {
     #[error("invalid XMSS key length: {0}")]
     InvalidXmssKeyLength(usize),
 
+    /// A message longer than `XMSS_MAX_MESSAGE_SIZE` handed to XMSS signing
+    /// (go-qrllib `ErrMessageTooLong`).
+    #[error("XMSS message of {0} bytes is too long")]
+    XmssMessageTooLong(usize),
+
     #[error("XMSS OTS index exceeds maximum")]
     XmssOtsIndexTooHigh,
 
@@ -156,6 +161,13 @@ pub enum QrllibError {
         "unsupported XMSS parameter set OID 0x{0:08x}; only XMSS-SHA2_{{10,16,20}}_256 (0x01..0x03) and XMSS-SHAKE_{{10,16,20}}_256 (0x07..0x09) are accepted by the rfc8391 interop module"
     )]
     UnsupportedXmssParameterSet(u32),
+
+    /// An XMSS tree whose hash function and height match no RFC 8391
+    /// parameter set, so it has no OID to marshal a public key under.
+    #[error(
+        "XMSS tree with hash function {0} and height {1} has no RFC 8391 parameter set; only SHA2_256 (XMSS-SHA2_h_256) and SHAKE_128 (XMSS-SHAKE_h_256) at heights 10, 16 and 20 have an OID"
+    )]
+    XmssTreeHasNoRfc8391ParameterSet(XmssHashFunction, u8),
 
     #[error("invalid Falcon-1024 seed size {0}, expected {1}")]
     InvalidFalconSeedSize(usize, usize),

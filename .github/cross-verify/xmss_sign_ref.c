@@ -21,6 +21,10 @@
  * to avoid duplicate-symbol errors; `xmss_verify_ref.c` still includes
  * it.
  *
+ * Usage: xmss_sign_ref [sha2|shake]
+ *   sha2  (default) XMSS-SHA2_10_256,  OID 0x00000001
+ *   shake           XMSS-SHAKE_10_256, OID 0x00000007 (SHAKE128, n = 32)
+ *
  * Compile (note: no randombytes.c):
  *   gcc -I. -o xmss_sign_ref xmss_sign_ref.c \
  *       params.c hash.c hash_address.c utils.c \
@@ -33,8 +37,9 @@
 #include "params.h"
 #include "xmss.h"
 
-#define XMSS_SHA2_10_256_OID 0x00000001
-#define EXPANDED_SEED_BYTES  96
+#define XMSS_SHA2_10_256_OID  0x00000001
+#define XMSS_SHAKE_10_256_OID 0x00000007
+#define EXPANDED_SEED_BYTES   96
 
 /* ---------- deterministic randombytes override ----------
  * The pinned reference's xmssmt_core_keypair calls randombytes() twice:
@@ -58,7 +63,19 @@ void randombytes(unsigned char *x, unsigned long long xlen) {
     g_seed_pos += (size_t)xlen;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    const char *name = "XMSS-SHA2_10_256";
+    uint32_t oid = XMSS_SHA2_10_256_OID;
+    if (argc > 1) {
+        if (strcmp(argv[1], "shake") == 0) {
+            name = "XMSS-SHAKE_10_256";
+            oid = XMSS_SHAKE_10_256_OID;
+        } else if (strcmp(argv[1], "sha2") != 0) {
+            fprintf(stderr, "unknown parameter set %s (want sha2 or shake)\n", argv[1]);
+            return 1;
+        }
+    }
+
     /* The same deterministic 96-byte expanded seed that the Rust
      * reverse-direction verifier will pass into
      * `qrllib::xmss::rfc8391::new_keypair`. */
@@ -71,7 +88,7 @@ int main(void) {
     g_seed_len = EXPANDED_SEED_BYTES;
 
     xmss_params params;
-    if (xmss_parse_oid(&params, XMSS_SHA2_10_256_OID) != 0) {
+    if (xmss_parse_oid(&params, oid) != 0) {
         fprintf(stderr, "xmss_parse_oid failed\n");
         return 1;
     }
@@ -84,7 +101,7 @@ int main(void) {
      * dispatches to xmss_core_keypair -> xmssmt_core_keypair, which
      * calls our deterministic randombytes. The resulting (pk, sk) is
      * therefore deterministic in the 96-byte expanded seed. */
-    if (xmss_keypair(pk, sk, XMSS_SHA2_10_256_OID) != 0) {
+    if (xmss_keypair(pk, sk, oid) != 0) {
         fprintf(stderr, "xmss_keypair failed\n");
         free(sk);
         return 1;
@@ -138,7 +155,7 @@ int main(void) {
     fwrite(expanded_seed, 1, EXPANDED_SEED_BYTES, f);
     fclose(f);
 
-    printf("Reference XMSS-SHA2_10_256 signer (QRL-compatible pin):\n");
+    printf("Reference %s signer (QRL-compatible pin):\n", name);
     printf("  PK size (root||pub_seed):       %u bytes\n", params.pk_bytes);
     printf("  PK size (OID||root||pub_seed):  %u bytes\n",
            (unsigned)(XMSS_OID_LEN + params.pk_bytes));

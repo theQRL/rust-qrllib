@@ -31,9 +31,15 @@ jobs:
           toolchain: 1.95.0
 
       - name: Clone pq-crystals Dilithium (FIPS 204)
+        # Pinned so "byte for byte against the reference" has a fixed
+        # referent; bump the pin deliberately, as for PQClean and XMSS below.
+        # The same commit go-qrllib pins.
         run: |
-          git clone --depth 1 https://github.com/pq-crystals/dilithium.git /tmp/mldsa-ref
+          git init /tmp/mldsa-ref
           cd /tmp/mldsa-ref
+          git remote add origin https://github.com/pq-crystals/dilithium.git
+          git fetch --depth 1 origin d35ba3fe5449bee3e6d43e1f296c3ca818bd36be
+          git checkout FETCH_HEAD
           echo "Reference commit: $(git rev-parse --short HEAD)"
 
       - name: Generate rust-qrllib ML-DSA-87 signature
@@ -82,9 +88,14 @@ jobs:
           toolchain: 1.95.0
 
       - name: Clone SPHINCS+ reference (consistent-basew branch)
+        # Pinned to a commit on the consistent-basew branch; bump deliberately.
+        # The same commit go-qrllib pins.
         run: |
-          git clone --branch consistent-basew https://github.com/sphincs/sphincsplus.git /tmp/sphincs-ref
+          git init /tmp/sphincs-ref
           cd /tmp/sphincs-ref
+          git remote add origin https://github.com/sphincs/sphincsplus.git
+          git fetch --depth 1 origin 129b72c80e122a22a61f71b5d2b042770890ccee
+          git checkout FETCH_HEAD
           echo "Reference branch: consistent-basew"
           echo "Reference commit: $(git rev-parse --short HEAD)"
 
@@ -125,8 +136,19 @@ jobs:
           echo "✓ reference → rust-qrllib: PASSED"
 
   xmss-cross-verify:
-    name: XMSS (SHA2_10_256) Cross-Verification
+    name: XMSS (${{ matrix.name }}) Cross-Verification
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # RFC 8391 OID 1 (SHA-256) and OID 7 (SHAKE128, 32-byte output).
+          - set: sha2
+            name: SHA2_10_256
+          - set: shake
+            name: SHAKE_10_256
+    env:
+      XMSS_SET: ${{ matrix.set }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,7 +175,7 @@ jobs:
           echo "Reference commit: $(git rev-parse --short HEAD)"
 
       - name: Generate rust-qrllib XMSS signature
-        run: cargo run --locked --quiet -p qrllib --example xmss_sign
+        run: cargo run --locked --quiet -p qrllib --example xmss_sign -- "$XMSS_SET"
 
       - name: Compile reference verifier
         run: |
@@ -166,7 +188,7 @@ jobs:
       - name: Verify rust-qrllib signature with reference (forward direction)
         run: |
           echo "=== Forward: rust-qrllib signs, reference verifies ==="
-          /tmp/verify_xmss
+          /tmp/verify_xmss "$XMSS_SET"
           echo "✓ rust-qrllib → reference: PASSED"
 
       - name: Compile reference signer (reverse direction)
@@ -184,12 +206,12 @@ jobs:
             xmss.c xmss_core.c xmss_commons.c utils.c -lcrypto
 
       - name: Generate reference XMSS signature with seeded keypair
-        run: /tmp/sign_xmss_ref
+        run: /tmp/sign_xmss_ref "$XMSS_SET"
 
       - name: Verify reference signature with rust-qrllib (reverse direction)
         run: |
           echo "=== Reverse: reference signs, rust-qrllib verifies via rfc8391 module ==="
-          cargo run --locked --quiet -p qrllib --example xmss_verify_reverse
+          cargo run --locked --quiet -p qrllib --example xmss_verify_reverse -- "$XMSS_SET"
           echo "✓ reference → rust-qrllib: PASSED"
           echo ""
           echo "Both directions verified."

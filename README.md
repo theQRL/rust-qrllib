@@ -346,10 +346,11 @@ If you serialise the secret-key bytes via `wallet.secret_key()` and re-instantia
 
 QRL's XMSS construction was deployed before RFC 8391 was published in May
 2018. The eventual RFC specified a construction that is closely aligned
-with QRL for the overlapping SHA2-256 and SHAKE256 parameter families,
-including the same signature byte layout. The bidirectional reference test in
+with QRL for the overlapping XMSS-SHA2_h_256 (`Sha2_256`) and
+XMSS-SHAKE_h_256 (`Shake128`: SHAKE128 with a 32-byte output) parameter
+families, including the same signature byte layout. The bidirectional reference test in
 `.github/workflows/cross-verify.yml` proves this interoperability for
-`XMSS-SHA2_10_256`; the
+`XMSS-SHA2_10_256` and `XMSS-SHAKE_10_256`; the
 [`xmss::rfc8391`](crates/qrllib/src/xmss/rfc8391.rs) adapter maps the other supported
 `n=32` RFC parameter-set OIDs and bridges QRL's seed and public-key encodings.
 
@@ -361,8 +362,10 @@ published later in October 2020, defines a stricter profile with a different
 `PRFkeygen` derivation and additional operational requirements. That later
 profile is not the compatibility target of this library; this does not affect
 RFC-format signature interoperability for the overlapping construction.
-**`Shake128`** remains a pre-standardisation QRL-specific variant and is not an
-RFC 8391 or SP 800-208 parameter set. For new wallets, use
+**`Shake128`** is the hash of the RFC 8391 XMSS-SHAKE_h_256 family but is not
+an SP 800-208 approved parameter set; it is retained for existing v1 addresses
+and not recommended for new keys. **`Shake256`** with a 32-byte output has no
+RFC 8391 OID (the RFC uses SHAKE256 only for its 64-byte sets). For new wallets, use
 **`MlDsa87Wallet`** (FIPS 204). See [SECURITY.md](SECURITY.md) for the full
 timeline, scope, and compatibility guarantees.
 

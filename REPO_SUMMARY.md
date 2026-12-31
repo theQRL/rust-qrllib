@@ -44,7 +44,8 @@ Directionality:
 
 - ML-DSA-87, SPHINCS+, XMSS, and Falcon-1024 are bidirectional; Falcon-1024 additionally requires byte-identical keys and signatures from a shared randomness stream.
 
-The XMSS workflow proves both directions for `XMSS-SHA2_10_256` against
+The XMSS workflow proves both directions for `XMSS-SHA2_10_256` and
+`XMSS-SHAKE_10_256` against
 `xmss-reference` commit `7793c40`. That pin uses the pseudorandom private-key
 derivation described as an example in RFC 8391 and closely aligned with QRL's
 already-deployed construction. The `xmss::rfc8391` adapter supplies the direct

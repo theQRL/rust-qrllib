@@ -534,7 +534,9 @@ impl MlDsa87 {
         // Map the decode failure to the sanitized sentinel rather than
         // propagating `hex::FromHexError`, whose Display echoes the offending
         // input character — the input is secret seed material (06-2026 audit fix).
-        let seed = hex::decode(value).map_err(|_| QrllibError::InvalidHexSeed)?;
+        // The decoded buffer is secret seed material and is wiped on drop,
+        // on the error paths too.
+        let seed = crate::seed::decode_hex_secret(value)?;
         if seed.len() != ML_DSA_87_CRYPTO_SEED_SIZE {
             return Err(QrllibError::InvalidMlDsaSeedSize(seed.len(), ML_DSA_87_CRYPTO_SEED_SIZE));
         }

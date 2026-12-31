@@ -4,8 +4,7 @@ use sha3::digest::{ExtendableOutput, Update, XofReader};
 use zeroize::{Zeroize, Zeroizing};
 
 /// RFC 8391 reference-implementation interop sub-module. See its
-/// module doc for the bidirectional cross-verify story
-/// (TOB-QRLLIB-1 part 2).
+/// module doc for the bidirectional cross-verify story.
 pub mod rfc8391;
 
 const OFFSET_IDX: usize = 0;
@@ -22,15 +21,30 @@ pub const XMSS_WOTS_PARAM_K: u32 = 2;
 pub const XMSS_WOTS_PARAM_W: u32 = 16;
 pub const XMSS_WOTS_PARAM_N: u32 = 32;
 
+/// Size in bytes of the largest signature this module produces or accepts:
+/// the signature of a tree of [`XMSS_MAX_HEIGHT`]. A signature is
+/// `index (4) || R (32) || WOTS+ signature (67 * 32) || authentication path
+/// (h * 32)`.
+pub const XMSS_MAX_SIGNATURE_SIZE: usize = 4 + 32 + 67 * 32 + XMSS_MAX_HEIGHT as usize * 32;
+
+/// The largest message, in bytes, that [`Xmss::sign`] and [`verify_xmss`]
+/// accept. The message hash is computed over one buffer holding a 128-byte
+/// prefix followed by the message, and go-qrllib counts that buffer in 32
+/// bits; the limit is kept here so both libraries accept the same messages.
+/// [`Xmss::sign`] returns [`QrllibError::XmssMessageTooLong`] for a longer
+/// message and [`verify_xmss`] returns `false`.
+pub const XMSS_MAX_MESSAGE_SIZE: u64 = (1 << 32) - 1 - 4 * 32;
+
 /// Hash-function selector for the XMSS construction.
 ///
 /// QRL's XMSS implementation predates RFC 8391 (May 2018). The RFC
 /// later specified a closely aligned construction for the `Sha2_256`
-/// and `Shake256` parameter families; `Shake128` remains a QRL-specific
-/// pre-standardisation choice. The deployed derivation is retained so
-/// existing immutable QRL v1 keys continue to derive the same roots and
-/// addresses. See `SECURITY.md` for the full parameter-set provenance
-/// discussion (TOB-QRLLIB-7).
+/// (XMSS-SHA2_h_256) and `Shake128` (XMSS-SHAKE_h_256) parameter
+/// families; `Shake256` with a 32-byte output is not an RFC 8391
+/// parameter set. All three produce 32-byte outputs. The deployed
+/// derivation is retained so existing immutable QRL v1 keys continue to
+/// derive the same roots and addresses. See `SECURITY.md` for the full
+/// parameter-set provenance discussion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum XmssHashFunction {
@@ -42,10 +56,13 @@ pub enum XmssHashFunction {
     /// see `SECURITY.md` "XMSS provenance and standards alignment".
     Sha2_256 = 0,
 
-    /// **QRL-specific extension, retained for legacy address
+    /// SHAKE128 with a 32-byte output, **retained for legacy address
     /// compatibility from QRL's pre-standardisation XMSS
-    /// implementation.** Not part of RFC 8391 or NIST SP 800-208.
-    /// With a 32-byte output it offers approximately 64-bit quantum
+    /// implementation.** It is the hash of the RFC 8391
+    /// XMSS-SHAKE_*_256 family (the "256" in that name is the output
+    /// length in bits). It is not one of the parameter sets approved by
+    /// NIST SP 800-208 (which standardises only SHA2 and SHAKE256 for
+    /// XMSS). With a 32-byte output it offers approximately 64-bit quantum
     /// security under a Grover-style attack — theoretically reduced
     /// relative to `Shake256` / `Sha2_256` (~128-bit quantum),
     /// although the gap remains difficult to exploit in practice
@@ -53,12 +70,14 @@ pub enum XmssHashFunction {
     /// mainnet addresses minted under SHAKE_128 must continue to be
     /// parseable, verifiable and signable, which is the only reason
     /// this option survives. New issuance on QRL is moving to
-    /// ML-DSA-87 (FIPS 204). (TOB-QRLLIB-7.)
+    /// ML-DSA-87 (FIPS 204).
     Shake128 = 1,
 
-    /// XMSS-SHAKE_*_256 family — signature format matches RFC 8391
-    /// (May 2018). The same historical key-derivation scope as
-    /// [`XmssHashFunction::Sha2_256`] applies.
+    /// SHAKE256 with a 32-byte output. RFC 8391 (May 2018) has no
+    /// parameter set for this combination: it uses SHAKE256 only for
+    /// its 64-byte sets. NIST SP 800-208 later added a 32-byte SHAKE256
+    /// family, whose key generation this module does not follow; see
+    /// `SECURITY.md` "XMSS provenance and standards alignment".
     Shake256 = 2,
 }
 
@@ -115,10 +134,10 @@ struct BdsState {
 
 /// A stateful QRL-compatible XMSS signer.
 ///
-/// QRL deployed XMSS before RFC 8391. For the overlapping SHA2-256 and
-/// SHAKE256 parameter families, the signature construction and wire layout
-/// closely match the later RFC. This type also supports QRL-specific
-/// parameters, so use [`crate::xmss::rfc8391`] when RFC OID/public-key
+/// QRL deployed XMSS before RFC 8391. For the overlapping XMSS-SHA2_h_256
+/// and XMSS-SHAKE_h_256 (SHAKE128) parameter families, the signature
+/// construction and wire layout closely match the later RFC. This type also
+/// supports parameters the RFC assigns no OID to, so use [`crate::xmss::rfc8391`] when RFC OID/public-key
 /// encoding and a deliberately bounded RFC parameter set are required.
 ///
 /// # XMSS statefulness — must read
@@ -486,6 +505,11 @@ impl Xmss {
     /// for the full set of requirements (no concurrent signing, no
     /// state rollback, key rotation before tree exhaustion).
     pub fn sign(&mut self, message: &[u8]) -> Result<Vec<u8>> {
+        // Checked before the index is touched, so a refused message does not
+        // consume a one-time key.
+        if message.len() as u64 > XMSS_MAX_MESSAGE_SIZE {
+            return Err(QrllibError::XmssMessageTooLong(message.len()));
+        }
         let index = self.index();
         self.set_index(index)?;
         xmss_fast_sign_message(
@@ -516,7 +540,17 @@ impl Drop for Xmss {
     }
 }
 
+/// Calculates the tree height from a signature size.
+///
+/// Returns an error if the size is not a signature size at any height, or if
+/// `wots_param_w` is not the supported width, [`XMSS_WOTS_PARAM_W`] (16).
+///
+/// `sig_size` is a `u32`: a caller holding a slice must check that its length
+/// is at most [`XMSS_MAX_SIGNATURE_SIZE`] before converting it.
 pub fn get_xmss_height_from_sig_size(sig_size: u32, wots_param_w: u32) -> Result<XmssHeight> {
+    if wots_param_w != XMSS_WOTS_PARAM_W {
+        return Err(QrllibError::InvalidXmssWotsParameter(wots_param_w));
+    }
     let wots_params = WotsParams::new(XMSS_WOTS_PARAM_N, wots_param_w)?;
     let signature_base_size = calculate_signature_base_size(wots_params.key_size);
     if sig_size < signature_base_size {
@@ -534,6 +568,12 @@ pub fn get_xmss_height_from_sig_size(sig_size: u32, wots_param_w: u32) -> Result
     XmssHeight::from_u32((sig_size - signature_base_size) / 32)
 }
 
+/// Reports whether `signature` is a valid XMSS signature of `message` under
+/// `public_key` (`root || pub_seed`, 64 bytes), using `hash_function`. The
+/// tree height is taken from the signature length. Returns `false`, and never
+/// panics, for any malformed input, including a signature longer than
+/// [`XMSS_MAX_SIGNATURE_SIZE`] or a message longer than
+/// [`XMSS_MAX_MESSAGE_SIZE`].
 pub fn verify_xmss(
     hash_function: XmssHashFunction,
     message: &[u8],
@@ -549,6 +589,9 @@ pub fn verify_xmss(
     )
 }
 
+/// [`verify_xmss`] with the Winternitz parameter passed by the caller. Kept
+/// for API compatibility: the only supported value is [`XMSS_WOTS_PARAM_W`]
+/// (16), and any other value returns `false`.
 pub fn verify_xmss_with_custom_wots_param_w(
     hash_function: XmssHashFunction,
     message: &[u8],
@@ -556,13 +599,23 @@ pub fn verify_xmss_with_custom_wots_param_w(
     public_key: &[u8],
     wots_param_w: u32,
 ) -> bool {
-    if !matches!(wots_param_w, 4 | 16 | 256) {
+    // w = 16 is the only supported Winternitz parameter: it is the only
+    // width keys can be generated with, and the only one QRL has used.
+    if wots_param_w != XMSS_WOTS_PARAM_W {
+        return false;
+    }
+    // The length is checked at full width before it is narrowed to the
+    // 32-bit sizes the construction works in.
+    if signature.len() > XMSS_MAX_SIGNATURE_SIZE {
+        return false;
+    }
+    if message.len() as u64 > XMSS_MAX_MESSAGE_SIZE {
         return false;
     }
 
-    // Coverage: `WotsParams::new` only fails when `wots_param_w` is outside
-    // {4, 16, 256}, but the preceding `matches!` guard already rejects those.
-    // Kept as defence-in-depth if the two guards ever drift apart.
+    // Coverage: `WotsParams::new` only fails for an unsupported
+    // `wots_param_w`, which the preceding guard already rejects. Kept as
+    // defence-in-depth if the two guards ever drift apart.
     let Ok(wots_params) = WotsParams::new(XMSS_WOTS_PARAM_N, wots_param_w) else {
         //coverage:ignore reason=defensively-unreachable
         return false;
@@ -573,9 +626,6 @@ pub fn verify_xmss_with_custom_wots_param_w(
         return false;
     }
     if !(sig_size - 4).is_multiple_of(32) {
-        return false;
-    }
-    if sig_size > signature_base_size + u32::from(XMSS_MAX_HEIGHT) * 32 {
         return false;
     }
 
@@ -592,8 +642,8 @@ pub fn verify_xmss_with_custom_wots_param_w(
         return false;
     }
 
-    // Coverage: `XmssParams::new` only fails for `wots_param_w` outside
-    // {4, 16, 256} — already rejected. Kept as defence-in-depth.
+    // Coverage: `XmssParams::new` only fails for an unsupported
+    // `wots_param_w` — already rejected. Kept as defence-in-depth.
     let Ok(params) =
         XmssParams::new(XMSS_WOTS_PARAM_N, height_u32, wots_param_w, XMSS_WOTS_PARAM_K)
     else {
@@ -605,6 +655,13 @@ pub fn verify_xmss_with_custom_wots_param_w(
 }
 
 impl WotsParams {
+    /// Constructs a WOTS+ parameter set from `(n, w)`. The only `w` the
+    /// public API supports is 16, the value every RFC 8391 XMSS parameter
+    /// set uses. This constructor also accepts `w = 4` (the other width
+    /// RFC 8391 §3.1.1 allows for WOTS+) and `w = 256` (not an RFC 8391
+    /// width), but no key can be generated and no signature verified at
+    /// either: [`verify_xmss_with_custom_wots_param_w`] and
+    /// [`get_xmss_height_from_sig_size`] accept `w = 16` only.
     fn new(n: u32, w: u32) -> Result<Self> {
         let log_w = match w {
             4 => 2,
@@ -1656,6 +1713,13 @@ fn bds_tree_hash_update(
     updates - used
 }
 
+/// The left shift that aligns the `len2 * log_w` checksum bits to the top of
+/// the bytes they are serialised into. It is zero when those bits already
+/// fill whole bytes.
+fn checksum_shift(params: &WotsParams) -> u32 {
+    (8 - (params.len2 * params.log_w) % 8) % 8
+}
+
 fn calc_base_w(output: &mut [u8], output_len: u32, input: &[u8], params: &WotsParams) {
     let mut input_index = 0_usize;
     let mut total = 0_u32;
@@ -1688,7 +1752,7 @@ fn wots_sign(
         checksum += params.w - 1 - u32::from(*value);
     }
 
-    checksum <<= 8 - ((params.len2 * params.log_w) % 8);
+    checksum <<= checksum_shift(params);
     let len2_bytes = (params.len2 * params.log_w).div_ceil(8);
     let mut checksum_bytes = vec![0_u8; len2_bytes as usize];
     to_byte_big_endian(&mut checksum_bytes, checksum, len2_bytes as usize);
@@ -1736,7 +1800,7 @@ fn wots_pk_from_sig(
     for value in base_w.iter().take(wots_params.len1 as usize) {
         checksum += wots_params.w - 1 - u32::from(*value);
     }
-    checksum <<= 8 - ((wots_params.len2 * wots_params.log_w) % 8);
+    checksum <<= checksum_shift(wots_params);
     to_byte_big_endian(&mut checksum_bytes, checksum, checksum_len);
     calc_base_w(&mut checksum_base_w, wots_params.len2, &checksum_bytes, wots_params);
     for index in 0..wots_params.len2 as usize {
@@ -2228,9 +2292,9 @@ mod tests {
     }
 
     /// go-qrllib `TestGetHeightFromSigSize_UnsupportedW` and
-    /// `TestNewWOTSParams_UnsupportedWPanics`: only w in {4, 16, 256} is
-    /// accepted, including widths whose truncated log2 is 2, 4 or 8. Rust
-    /// returns a typed error where Go panics.
+    /// `TestNewWOTSParams_UnsupportedWPanics`: the parameter constructor
+    /// accepts only w in {4, 16, 256}, rejecting widths whose truncated log2
+    /// is 2, 4 or 8. Rust returns a typed error where Go panics.
     #[test]
     fn xmss_wots_width_must_match_exactly() {
         for w in [0_u32, 3, 5, 15, 17, 255, 257, 1024] {
@@ -2238,18 +2302,141 @@ mod tests {
                 WotsParams::new(XMSS_WOTS_PARAM_N, w),
                 Err(QrllibError::InvalidXmssWotsParameter(v)) if v == w
             ));
-            assert!(get_xmss_height_from_sig_size(2500, w).is_err());
         }
+        for w in [4_u32, 16, 256] {
+            assert!(WotsParams::new(XMSS_WOTS_PARAM_N, w).is_ok());
+        }
+    }
+
+    /// go-qrllib `TestVerifyWithCustomWOTSParamW_AcceptsOnlyDefaultWidth`:
+    /// the public verify and height entry points take w = 16 and nothing
+    /// else, including the widths 4 and 256 the parameter constructor knows.
+    #[test]
+    fn xmss_public_entry_points_accept_only_wots_width_16() {
         let (message, signature, public_key) = verify_fixture();
-        for w in [0_u32, 3, 5, 17, 257, u32::MAX] {
-            assert!(!verify_xmss_with_custom_wots_param_w(
-                XmssHashFunction::Shake256,
-                &message,
-                &signature,
-                &public_key,
-                w,
-            ));
+        assert!(verify_xmss_with_custom_wots_param_w(
+            XmssHashFunction::Shake256,
+            &message,
+            &signature,
+            &public_key,
+            XMSS_WOTS_PARAM_W,
+        ));
+        assert!(get_xmss_height_from_sig_size(signature.len() as u32, XMSS_WOTS_PARAM_W).is_ok());
+        for w in [0_u32, 1, 3, 4, 5, 15, 17, 255, 256, 257, 1024, u32::MAX] {
+            assert!(
+                !verify_xmss_with_custom_wots_param_w(
+                    XmssHashFunction::Shake256,
+                    &message,
+                    &signature,
+                    &public_key,
+                    w,
+                ),
+                "w = {w}"
+            );
+            assert!(
+                matches!(
+                    get_xmss_height_from_sig_size(2500, w),
+                    Err(QrllibError::InvalidXmssWotsParameter(v)) if v == w
+                ),
+                "w = {w}"
+            );
         }
+    }
+
+    /// The checksum occupies `len2 * log_w` bits: 10 at w = 4, 12 at w = 16
+    /// and 16 at w = 256, serialised into two bytes.
+    #[test]
+    fn xmss_checksum_shift_aligns_checksum_to_top_of_its_bytes() {
+        for (w, want) in [(4_u32, 6_u32), (16, 4), (256, 0)] {
+            let params = WotsParams::new(XMSS_WOTS_PARAM_N, w).expect("params");
+            assert_eq!(super::checksum_shift(&params), want, "w = {w}");
+        }
+    }
+
+    #[test]
+    fn xmss_max_signature_size_matches_tallest_tree() {
+        let params = XmssParams::new(
+            XMSS_WOTS_PARAM_N,
+            u32::from(XMSS_MAX_HEIGHT),
+            XMSS_WOTS_PARAM_W,
+            XMSS_WOTS_PARAM_K,
+        )
+        .expect("params");
+        assert_eq!(super::get_signature_size(&params) as usize, super::XMSS_MAX_SIGNATURE_SIZE);
+    }
+
+    /// A signature longer than the tallest tree's does not verify, even with
+    /// a valid signature at the front.
+    #[test]
+    fn xmss_verify_rejects_signature_longer_than_max_size() {
+        let (message, signature, public_key) = verify_fixture();
+        let mut over = signature.clone();
+        over.resize(super::XMSS_MAX_SIGNATURE_SIZE + 1, 0);
+        assert!(!verify_xmss(XmssHashFunction::Shake256, &message, &over, &public_key));
+
+        // The tallest tree's length itself passes the length check and is
+        // rejected only because the bytes are not a signature under this key.
+        let mut at_limit = signature;
+        at_limit.resize(super::XMSS_MAX_SIGNATURE_SIZE, 0);
+        assert!(!verify_xmss(XmssHashFunction::Shake256, &message, &at_limit, &public_key));
+    }
+
+    /// A message one byte over the limit, and one whose length equals the
+    /// signed message's length modulo 2^32, do not verify.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    #[ignore = "allocates more than 4 GiB of address space"]
+    fn xmss_verify_rejects_message_longer_than_max_size() {
+        let (message, signature, public_key) = verify_fixture();
+        let mut huge = vec![0_u8; (1_usize << 32) + message.len()];
+        huge[..message.len()].copy_from_slice(&message);
+        assert!(!verify_xmss(XmssHashFunction::Shake256, &huge, &signature, &public_key));
+        let just_over = super::XMSS_MAX_MESSAGE_SIZE as usize + 1;
+        assert!(!verify_xmss(
+            XmssHashFunction::Shake256,
+            &huge[..just_over],
+            &signature,
+            &public_key
+        ));
+    }
+
+    /// Signing a message over the limit is refused without consuming a
+    /// one-time key.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    #[ignore = "allocates more than 4 GiB of address space"]
+    fn xmss_sign_rejects_message_longer_than_max_size_and_keeps_index() {
+        let mut tree = Xmss::initialize_tree(
+            XmssHeight::new(4).expect("height"),
+            XmssHashFunction::Shake256,
+            &[0_u8; 48],
+        )
+        .expect("tree");
+        let before = tree.index();
+        let message = vec![0_u8; super::XMSS_MAX_MESSAGE_SIZE as usize + 1];
+        assert!(matches!(
+            tree.sign(&message),
+            Err(QrllibError::XmssMessageTooLong(n)) if n == message.len()
+        ));
+        assert_eq!(tree.index(), before);
+    }
+
+    #[test]
+    fn xmss_max_message_size_leaves_room_for_the_hash_prefix_in_32_bits() {
+        assert_eq!(super::XMSS_MAX_MESSAGE_SIZE + 4 * 32, u64::from(u32::MAX));
+    }
+
+    /// A length that equals a valid signature's length modulo 2^32 is not
+    /// mistaken for that signature. The pages past the prefix are never
+    /// written, so the allocation is cheap where zeroed memory is lazy.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    #[ignore = "allocates more than 4 GiB of address space"]
+    fn xmss_verify_rejects_signature_length_that_wraps_in_32_bits() {
+        let (message, signature, public_key) = verify_fixture();
+        let mut huge = vec![0_u8; (1_usize << 32) + signature.len()];
+        huge[..signature.len()].copy_from_slice(&signature);
+        assert!(!verify_xmss(XmssHashFunction::Shake256, &message, &huge, &public_key));
     }
 
     /// Height 2 is a valid `XmssHeight` but cannot form a BDS state.
