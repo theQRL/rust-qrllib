@@ -7,14 +7,13 @@ use crate::{
     seed::{ExtendedSeed, Seed, trim_hex_prefix},
     signing_context::{SIGNING_CONTEXT_SIZE, signing_context},
     sphincsplus::{
-        SPHINCS_PLUS_256S_CRYPTO_SEED_SIZE, SPHINCS_PLUS_256S_PUBLIC_KEY_SIZE,
-        SPHINCS_PLUS_256S_SECRET_KEY_SIZE, SPHINCS_PLUS_256S_SIGNATURE_SIZE, SphincsPlus256s,
-        verify_sphincsplus_signature,
+        SPHINCS_PLUS_256S_PUBLIC_KEY_SIZE, SPHINCS_PLUS_256S_SECRET_KEY_SIZE,
+        SPHINCS_PLUS_256S_SIGNATURE_SIZE, SphincsPlus256s, verify_sphincsplus_signature,
     },
     wallet_type::WalletType,
 };
 use core::sync::atomic::{AtomicBool, Ordering};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// Process-wide runtime override for the SPHINCS+ wallet gate.
 /// Set by [`enable_experimental_sphincsplus_issuance_for_testing`].
@@ -186,15 +185,14 @@ impl SphincsPlus256sWallet {
 
     pub fn from_seed(seed: Seed) -> Result<Self> {
         Self::assert_issuable()?;
-        let descriptor = Descriptor::sphincsplus256s();
-        // CIPH-RUSTQRL-2: `derived_seed` is the full SPHINCS+ crypto seed
-        // (`Seed::shake256` now returns a `Zeroizing<Vec<u8>>`); wipe the
-        // fixed-size `core_seed` copy once the signer has been constructed.
-        let derived_seed = seed.shake256(SPHINCS_PLUS_256S_CRYPTO_SEED_SIZE);
-        let mut core_seed = [0_u8; SPHINCS_PLUS_256S_CRYPTO_SEED_SIZE];
-        core_seed.copy_from_slice(&derived_seed);
-        let signer = SphincsPlus256s::from_seed(core_seed);
-        core_seed.zeroize();
+        Self::from_descriptor_and_seed(Descriptor::sphincsplus256s(), seed)
+    }
+
+    /// Builds the wallet under `descriptor`, which the caller has already
+    /// checked against this module's descriptor rules. The same descriptor
+    /// keys the seed derivation, the address and the signing context.
+    fn from_descriptor_and_seed(descriptor: Descriptor, seed: Seed) -> Result<Self> {
+        let signer = SphincsPlus256s::from_seed(*seed.shake256_96(descriptor));
         Ok(Self { descriptor, signer, seed })
     }
 
@@ -206,10 +204,11 @@ impl SphincsPlus256sWallet {
 
     pub fn from_extended_seed(extended_seed: ExtendedSeed) -> Result<Self> {
         Self::assert_issuable()?;
-        if !descriptor_is_valid(extended_seed.descriptor()) {
+        let descriptor = extended_seed.descriptor();
+        if !descriptor_is_valid(descriptor) {
             return Err(QrllibError::InvalidDescriptor);
         }
-        Self::from_seed(extended_seed.seed())
+        Self::from_descriptor_and_seed(descriptor, extended_seed.seed())
     }
 
     pub fn from_hex_extended_seed(value: &str) -> Result<Self> {
@@ -329,11 +328,11 @@ mod tests {
         );
         assert_eq!(
             wallet.address_string(),
-            "Q2587cb706599afb8152e684511eee6c1c5650bb579c9bd530c5a661a5b79a64a68c96db3799b2c24f87c9cc05725709626cee5e4d951f3f64be825a50d67cf5c"
+            "Q9a55a89e865ec9b78e3eb087b08a4de8d97e8f127de74918983d036d11a78811bfb0dca368c21d0d999b71acad44c7d1fcdfd86ec2184a523c9303f15db5a7e7"
         );
         assert_eq!(
             hex::encode(wallet.public_key()),
-            "881694158a04dc2f12fa58cac46d93ddac42f366c485f1e0086e0c4e88d3152fa18cb760e0f7439c38972c4b3fc2574eb951e3f3a88a4ca2607ccfee288efe27"
+            "1e5ad014bc94853690df87d6170511227f5e6b5632391c3a438384b14167ddd3323000ae027db6d1a6ba9eff1ff1cbbe0c9720d531fb76748ee40e3bfb9fa644"
         );
     }
 

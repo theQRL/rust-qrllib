@@ -15,6 +15,18 @@ These tests verify that `rust-qrllib`'s signature implementations are interopera
 - Tests bidirectional signature verification with context parameter
 - Key sizes: PK=2592, SK=4896, Sig=4627 bytes
 
+### ML-DSA-87 wallet profile - against go-qrllib
+- Counterpart: https://github.com/theQRL/go-qrllib pinned by `GO_QRLLIB_PIN` in
+  the workflow (bump deliberately; the pin must implement the same wallet seed
+  derivation as this crate, `SHAKE256(descriptor || wallet_seed, 32)`)
+- Harness: [`wallet_crossverify.go`](wallet_crossverify.go) with the Rust example
+  [`wallet_crossverify.rs`](../../crates/qrllib/examples/wallet_crossverify.rs)
+- The primitive test above starts from a 32-byte ML-DSA seed, so it does not
+  cover the wallet layer. Here both sides derive a wallet from the same 48-byte
+  seed; each re-derives from the seed in the other's output and requires the
+  same descriptor, signing context, public key and address, then verifies the
+  other's signature at the wallet level
+
 ### SPHINCS+ (SHAKE-256s-robust)
 - Reference: https://github.com/sphincs/sphincsplus @ branch `consistent-basew`,
   pinned to commit `129b72c80e122a22a61f71b5d2b042770890ccee` (bump
