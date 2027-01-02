@@ -37,7 +37,11 @@ fn descriptor_wallet_type_and_address_validation_paths_are_exercised() {
         assert!(
             ExtendedSeed::new(descriptor, &Seed::from_bytes(&[0_u8; SEED_SIZE]).unwrap()).is_err()
         );
-        assert!(get_address(&[0_u8; ML_DSA_87_PUBLIC_KEY_SIZE], descriptor).is_err());
+        // Descriptor validation must precede the weak-key check.
+        assert!(matches!(
+            get_address(&[0_u8; ML_DSA_87_PUBLIC_KEY_SIZE], descriptor),
+            Err(QrllibError::InvalidDescriptor)
+        ));
     }
     // Descriptor-level gates, parity with go-qrllib's `descriptor.IsValid` /
     // `IsIssuable` / `IsVerifiable` (TOB-QRLLIB-4). ML-DSA-87 passes all
@@ -51,10 +55,10 @@ fn descriptor_wallet_type_and_address_validation_paths_are_exercised() {
     assert!(sphincs_descriptor.validate().is_err());
     assert!(!invalid_descriptor.is_issuable());
     assert!(!invalid_descriptor.is_verifiable());
-    assert!(
-        get_address(&[0_u8; SPHINCS_PLUS_256S_PUBLIC_KEY_SIZE], sphincs_descriptor).is_err(),
-        "SPHINCS+ descriptor must not derive a common address"
-    );
+    assert!(matches!(
+        get_address(&[0_u8; SPHINCS_PLUS_256S_PUBLIC_KEY_SIZE], sphincs_descriptor),
+        Err(QrllibError::InvalidDescriptor)
+    ));
 
     assert!(matches!(WalletType::try_from(0), Err(QrllibError::UnknownWalletType(0))));
     assert!(matches!(WalletType::try_from(9), Err(QrllibError::UnknownWalletType(9))));
@@ -71,8 +75,42 @@ fn descriptor_wallet_type_and_address_validation_paths_are_exercised() {
     let address_string = format_address(&address);
     assert!(is_valid_address(&address_string));
     assert!(!is_valid_address("Qdeadbeef"));
-    assert!(get_address(&[0_u8; 1], descriptor).is_err());
-    assert!(get_address(&signer.public_key_bytes(), invalid_descriptor).is_err());
+    assert!(matches!(
+        get_address(&signer.public_key_bytes(), invalid_descriptor),
+        Err(QrllibError::InvalidDescriptor)
+    ));
+}
+
+#[test]
+fn get_address_applies_the_mldsa_public_key_rule() {
+    let descriptor = Descriptor::mldsa87();
+    for size in [ML_DSA_87_PUBLIC_KEY_SIZE - 1, ML_DSA_87_PUBLIC_KEY_SIZE + 1] {
+        assert!(matches!(
+            get_address(&vec![0x42; size], descriptor),
+            Err(QrllibError::InvalidPublicKeySize {
+                wallet_type: WalletType::MlDsa87,
+                actual,
+                expected: ML_DSA_87_PUBLIC_KEY_SIZE,
+            }) if actual == size
+        ));
+    }
+
+    // The four repeated-byte public keys in the wallet conformance vectors.
+    for byte in [0x00, 0xff] {
+        let key = [byte; ML_DSA_87_PUBLIC_KEY_SIZE];
+        assert!(
+            matches!(get_address(&key, descriptor), Err(QrllibError::WeakPublicKey)),
+            "expected WeakPublicKey for repeated {byte:02x}"
+        );
+    }
+    for byte in [0x42, 0x2a] {
+        let key = [byte; ML_DSA_87_PUBLIC_KEY_SIZE];
+        let validated = MlDsa87PublicKey::from_bytes(&key).expect("valid public key");
+        assert_eq!(
+            get_address(&key, descriptor).expect("valid address"),
+            qrllib::address::unsafe_get_address(validated.as_bytes(), descriptor),
+        );
+    }
 }
 
 #[test]
@@ -81,8 +119,8 @@ fn seed_extended_seed_and_mnemonic_helpers_cover_round_trips() {
     let seed_hex = seed.to_hex_prefixed();
     let recovered_seed = Seed::from_hex(&seed_hex).expect("seed from hex");
     assert_eq!(seed, recovered_seed);
-    assert_eq!(seed.sha256().len(), 32);
-    assert_eq!(seed.shake256(96).len(), 96);
+    let _: zeroize::Zeroizing<[u8; 32]> = seed.shake256_32(Descriptor::mldsa87());
+    let _: zeroize::Zeroizing<[u8; 96]> = seed.shake256_96(Descriptor::sphincsplus256s());
     assert!(Seed::from_bytes(&[0_u8; 1]).is_err());
 
     let descriptor = Descriptor::mldsa87();

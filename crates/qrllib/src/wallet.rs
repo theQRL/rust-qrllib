@@ -82,8 +82,15 @@ impl MlDsa87Wallet {
     }
 
     pub fn from_seed(seed: Seed) -> Result<Self> {
-        let descriptor = Descriptor::mldsa87();
-        let signer = MlDsa87::from_seed(seed.sha256())?;
+        Self::from_descriptor_and_seed(Descriptor::mldsa87(), seed)
+    }
+
+    /// Builds the wallet under `descriptor`, which the caller has already
+    /// checked is an ML-DSA-87 descriptor. The same descriptor keys the seed
+    /// derivation, the address and the signing context.
+    fn from_descriptor_and_seed(descriptor: Descriptor, seed: Seed) -> Result<Self> {
+        // The temporary key seed clears on drop, including on error.
+        let signer = MlDsa87::from_seed(*seed.shake256_32(descriptor))?;
         Ok(Self { descriptor, signer, seed })
     }
 
@@ -101,7 +108,7 @@ impl MlDsa87Wallet {
             //coverage:ignore reason=defensively-unreachable
             return Err(QrllibError::InvalidDescriptor);
         }
-        Self::from_seed(extended_seed.seed())
+        Self::from_descriptor_and_seed(descriptor, extended_seed.seed())
     }
 
     pub fn from_hex_extended_seed(value: &str) -> Result<Self> {
@@ -210,6 +217,7 @@ mod tests {
         address::is_valid_address,
         mldsa::{ML_DSA_87_SIGNATURE_SIZE, PublicKey},
         seed::{ExtendedSeed, Seed},
+        signing_context::signing_context,
         wallet::{MlDsa87Wallet, verify_mldsa87_wallet_signature},
     };
 
@@ -298,5 +306,54 @@ mod tests {
             "checksummed address must keep the uppercase Q prefix"
         );
         assert_eq!(checksummed.len(), wallet.address_string().len());
+    }
+
+    /// Specification conformance vector for the ML-DSA-87 wallet. The
+    /// key-generation seed is `SHAKE256(descriptor || seed, 32)` over the
+    /// 3-byte descriptor and the raw 48-byte wallet seed, and every value below must be byte-identical in go-qrllib and
+    /// `@theqrl/wallet.js`; do not change one side without the others.
+    #[test]
+    fn wallet_derivation_matches_specification_vector() {
+        use sha2::{Digest, Sha256};
+
+        const EXTENDED_SEED: &str = "0x010000f29f58aff0b00de2844f7e20bd9eeaacc379150043beeb328335817512b29fbb7184da84a092f842b2a06d72a24a5d28";
+        let message = b"ML-DSA-87 test message for signing";
+
+        let wallet = MlDsa87Wallet::from_hex_extended_seed(EXTENDED_SEED).expect("wallet");
+        assert_eq!(wallet.hex_seed().expect("hex seed"), EXTENDED_SEED);
+        assert_eq!(
+            hex::encode(wallet.seed().shake256_32(wallet.descriptor()).as_slice()),
+            "6c5e4ee9d432d2a7b8bc8340f483df360228201964baa46d964b8f30032a4a1d"
+        );
+        assert_eq!(hex::encode(signing_context(wallet.descriptor())), "5a4f4e4401010000");
+        assert_eq!(
+            hex::encode(Sha256::digest(wallet.public_key_bytes())),
+            "9d93105dd43b3b54abbb3898c09894a5642305464cf16f0ffe3a212838f44840"
+        );
+        assert_eq!(
+            hex::encode(Sha256::digest(wallet.secret_key().as_slice())),
+            "3e2e4f9756056d1a1633f8ee776c35a4a34a16386565d4cb268b34e134384978"
+        );
+        assert_eq!(
+            wallet.address_string(),
+            "Qb08ac5336f828984808066e492749479e6bfe7492c045dc615c753576dc55343f9c07b3f390eb0903d537860a455b9d79f5508ead1d15d1e6d7bff1abe3952cb"
+        );
+        assert_eq!(
+            wallet.checksum_address_string(),
+            "Qb08ac5336F828984808066E492749479e6bFe7492C045dC615c753576dC55343f9c07B3F390eB0903d537860a455B9d79f5508EaD1d15d1E6d7bFF1Abe3952cB"
+        );
+
+        let signature = wallet.sign_deterministic(message).expect("signature");
+        assert_eq!(signature.len(), ML_DSA_87_SIGNATURE_SIZE);
+        assert_eq!(
+            hex::encode(Sha256::digest(signature)),
+            "6e27e2549d249ec1d0489e4281651b78859946a657a3d608c8aaa80d12ab14e3"
+        );
+        assert!(verify_mldsa87_wallet_signature(
+            message,
+            &signature,
+            &wallet.public_key(),
+            wallet.descriptor(),
+        ));
     }
 }

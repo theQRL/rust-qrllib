@@ -23,6 +23,12 @@ both native and WebAssembly targets.
 Plus QRL wallet, address, descriptor, mnemonic, and seed helpers
 (`MlDsa87Wallet`, `get_address`, `bin_to_mnemonic`, `ExtendedSeed`, …).
 
+**Pre-release v2 wallet change.** The key seed now depends on the full
+descriptor and the 48-byte wallet seed. Earlier v2 mnemonics and seeds
+derive different keys and addresses. The fixed-size `Seed::shake256_32`
+and `Seed::shake256_96` methods take a descriptor and replace `Seed::sha256`
+and the variable-length `Seed::shake256`. Legacy XMSS is unchanged.
+
 ## Usage
 
 ```toml
@@ -64,6 +70,9 @@ C2SP/wycheproof `ZeroPublicKey` and `MissingReduction` vectors check that it
 does), so validation
 runs once, at construction. The rustdoc for `mldsa::validate_mldsa_public_key`
 states the rule, which go-qrllib, qrypto.js and wallet.js share.
+
+`get_address` accepts raw public-key bytes. It checks the wallet descriptor
+first, then applies the same length and weak-key checks as `PublicKey::from_bytes`.
 
 See the [API docs](https://docs.rs/qrllib) for the wallet-level API
 (`MlDsa87Wallet`, QRL addresses, mnemonics) and the other schemes.

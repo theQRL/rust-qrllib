@@ -274,6 +274,12 @@ revision.
 
 ## Address Security
 
+`get_address` validates the descriptor first. For the active ML-DSA-87
+descriptor, it calls `validate_mldsa_public_key` on the supplied bytes before
+hashing. Wrong-length and weak keys return `QrllibError::InvalidPublicKeySize`
+and `QrllibError::WeakPublicKey`, respectively. Use
+`address::unsafe_get_address` only with already validated descriptors and keys.
+
 Modern QRL addresses are 64 bytes:
 
 ```text

@@ -2,8 +2,9 @@ use crate::{
     DESCRIPTOR_SIZE, EXTENDED_SEED_SIZE, SEED_SIZE,
     descriptor::Descriptor,
     error::{QrllibError, Result},
+    mldsa::ML_DSA_87_CRYPTO_SEED_SIZE,
+    sphincsplus::SPHINCS_PLUS_256S_CRYPTO_SEED_SIZE,
 };
-use sha2::Digest;
 use shake::Shake256;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -114,23 +115,38 @@ impl Seed {
         format!("0x{}", hex::encode(self.0))
     }
 
-    pub fn sha256(&self) -> [u8; 32] {
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(self.0);
-        hasher.finalize().into()
+    /// Derives the 32-byte ML-DSA-87 key seed with
+    /// `SHAKE256(descriptor || seed, 32)`. The returned array clears on drop.
+    ///
+    /// Pass the same descriptor the wallet uses for its address and signing
+    /// context. Wallet constructors validate it before derivation.
+    pub fn shake256_32(
+        &self,
+        descriptor: Descriptor,
+    ) -> Zeroizing<[u8; ML_DSA_87_CRYPTO_SEED_SIZE]> {
+        self.derive_key_seed(descriptor)
     }
 
-    /// Returns a zeroizing SHAKE-256 expansion of the seed. The output is
-    /// secret-derived key material (CIPH-RUSTQRL-2), so it drop-clears on
-    /// scope exit rather than being left in a plain `Vec`.
-    pub fn shake256(&self, size: usize) -> Zeroizing<Vec<u8>> {
+    /// Derives the 96-byte experimental SPHINCS+-256s key seed with
+    /// `SHAKE256(descriptor || seed, 96)`. The returned array clears on drop.
+    /// Deriving key material leaves the wallet issuance gate unchanged.
+    pub fn shake256_96(
+        &self,
+        descriptor: Descriptor,
+    ) -> Zeroizing<[u8; SPHINCS_PLUS_256S_CRYPTO_SEED_SIZE]> {
+        self.derive_key_seed(descriptor)
+    }
+
+    // Absorb all three descriptor bytes followed by the 48 raw seed bytes.
+    // Write directly into the zeroizing result (CIPH-RUSTQRL-2).
+    fn derive_key_seed<const N: usize>(&self, descriptor: Descriptor) -> Zeroizing<[u8; N]> {
         use sha3::digest::{ExtendableOutput, Update, XofReader};
 
         let mut hasher = Shake256::default();
+        hasher.update(descriptor.as_ref());
         hasher.update(self.0.as_slice());
-        let mut reader = hasher.finalize_xof();
-        let mut output = Zeroizing::new(vec![0_u8; size]);
-        reader.read(&mut output);
+        let mut output = Zeroizing::new([0_u8; N]);
+        hasher.finalize_xof().read(output.as_mut_slice());
         output
     }
 
@@ -240,8 +256,43 @@ impl Drop for ExtendedSeed {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_hex_secret, trim_hex_prefix};
-    use crate::error::QrllibError;
+    use super::{Seed, decode_hex_secret, trim_hex_prefix};
+    use crate::{descriptor::Descriptor, error::QrllibError};
+
+    /// Both helpers compute `SHAKE256(descriptor || seed, n)`. The expected
+    /// values were computed independently (Python `hashlib.shake_256` over
+    /// the 51 input bytes) for the specification's conformance seed.
+    #[test]
+    fn shake256_binds_the_descriptor() {
+        let seed = Seed::from_hex(
+            "f29f58aff0b00de2844f7e20bd9eeaacc379150043beeb328335817512b29fbb7184da84a092f842b2a06d72a24a5d28",
+        )
+        .expect("seed");
+
+        let mldsa = seed.shake256_32(Descriptor::mldsa87());
+        let sphincs = seed.shake256_96(Descriptor::sphincsplus256s());
+        assert_eq!(
+            hex::encode(mldsa.as_slice()),
+            "6c5e4ee9d432d2a7b8bc8340f483df360228201964baa46d964b8f30032a4a1d"
+        );
+        assert_eq!(
+            hex::encode(sphincs.as_slice()),
+            "5546e229d5b1c49550665ddaa20cf22b4c3785e31b51fc4d90014dcc26f29bdf1fb04082b4826a418b8e6d311a971401311394a5bb67543c8fba31ce91cd675bdd5e9e6fa3e7e4d382c0cb4cb3d15ea080fd5ac09b424860366d0f79481d5b0e"
+        );
+
+        // A change in output length alone would leave the prefix unchanged.
+        assert!(!sphincs.starts_with(mldsa.as_slice()));
+
+        // Every descriptor byte is absorbed, not only the wallet type.
+        for i in 0..crate::DESCRIPTOR_SIZE {
+            let mut ml_desc = Descriptor::mldsa87().to_bytes();
+            let mut sp_desc = Descriptor::sphincsplus256s().to_bytes();
+            ml_desc[i] ^= 1;
+            sp_desc[i] ^= 1;
+            assert_ne!(seed.shake256_32(Descriptor::new(ml_desc)).as_slice(), mldsa.as_slice());
+            assert_ne!(seed.shake256_96(Descriptor::new(sp_desc)).as_slice(), sphincs.as_slice());
+        }
+    }
 
     #[test]
     fn decode_hex_secret_decodes_well_formed_hex() {

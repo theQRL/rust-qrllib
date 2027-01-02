@@ -216,6 +216,58 @@ jobs:
           echo ""
           echo "Both directions verified."
 
+  wallet-cross-verify:
+    name: ML-DSA-87 Wallet Cross-Verification (rust-qrllib <-> go-qrllib)
+    runs-on: ubuntu-latest
+    env:
+      # The primitive tests start from a 32-byte key seed. This job also checks
+      # SHAKE256(descriptor || wallet_seed, 32) from the 48-byte wallet seed.
+      GO_QRLLIB_PIN: d938d08630132afbb5e9b917f146b8e427fd5986 # theQRL/go-qrllib#143
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: 1.95.0
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.25.x'
+
+      - name: Clone go-qrllib (pinned)
+        run: |
+          git init /tmp/go-qrllib
+          cd /tmp/go-qrllib
+          git remote add origin https://github.com/theQRL/go-qrllib.git
+          git fetch --depth 1 origin "$GO_QRLLIB_PIN"
+          git checkout FETCH_HEAD
+          echo "go-qrllib commit: $(git rev-parse --short HEAD)"
+
+      - name: Generate rust-qrllib wallet output
+        run: cargo run --locked --quiet -p qrllib --example wallet_crossverify -- sign /tmp/wallet_rust.json
+
+      - name: Generate go-qrllib wallet output
+        run: |
+          cd /tmp/go-qrllib
+          go run "$GITHUB_WORKSPACE/.github/cross-verify/wallet_crossverify.go" sign /tmp/wallet_go.json
+
+      - name: Check rust-qrllib derivation and signature with go-qrllib
+        run: |
+          echo "=== go-qrllib re-derives from the seed and verifies rust-qrllib's signature ==="
+          cd /tmp/go-qrllib
+          go run "$GITHUB_WORKSPACE/.github/cross-verify/wallet_crossverify.go" check /tmp/wallet_rust.json
+          echo "✓ rust-qrllib → go-qrllib: PASSED"
+
+      - name: Check go-qrllib derivation and signature with rust-qrllib
+        run: |
+          echo "=== rust-qrllib re-derives from the seed and verifies go-qrllib's signature ==="
+          cargo run --locked --quiet -p qrllib --example wallet_crossverify -- check /tmp/wallet_go.json
+          echo "✓ go-qrllib → rust-qrllib: PASSED"
+
   falcon1024-cross-verify:
     name: Falcon-1024 Cross-Verification (${{ matrix.name }})
     runs-on: ${{ matrix.os }}

@@ -65,6 +65,18 @@ recorded in `.github/workflows`.
 
 Wallet APIs include QRL descriptors, address derivation, seeds, extended seeds, mnemonics, signing, and wallet-specific verification.
 
+**Pre-release wallet changes.** V2 wallets now derive key seeds with
+`SHAKE256(descriptor || wallet_seed, n)`. Restoring an earlier v2 seed or
+mnemonic produces different keys and a different address. Regenerate
+pre-release wallets. Legacy XMSS is unchanged.
+
+- `Seed::shake256_32(descriptor)` for ML-DSA-87 and `Seed::shake256_96(descriptor)`
+  for experimental SPHINCS+-256s replace `Seed::sha256` and the variable-length
+  `Seed::shake256`. Both return fixed-size arrays that clear on drop.
+- `get_address` checks the descriptor first, then applies the same public-key
+  validation as `MlDsa87PublicKey::from_bytes`. It now returns
+  `QrllibError::WeakPublicKey` for weak keys.
+
 | API | Purpose |
 |-----|---------|
 | `MlDsa87Wallet` | ML-DSA-87 QRL wallet wrapper |
@@ -186,7 +198,7 @@ Low-level verification and sealed-message helpers:
 | API | Purpose |
 |-----|---------|
 | `mldsa::PublicKey` (`MlDsa87PublicKey` at the crate root) | Validated ML-DSA-87 public key, the only type the ML-DSA-87 verify and open helpers accept. `from_bytes` rejects a wrong-length encoding and a weak key (see below) |
-| `validate_mldsa_public_key` | The same check (length, then the weak-key rule) for callers holding raw key bytes; applied by `PublicKey::from_bytes` and key generation |
+| `validate_mldsa_public_key` | Checks length and key strength for `PublicKey::from_bytes`, key generation and `get_address` |
 | `validate_mldsa_secret_key` | Length, then the s1/s2 encoding check every signing path applies (a 3-bit field of 5, 6 or 7 never comes from key generation and is rejected as `InvalidMlDsaSecretKeyEncoding`); for callers holding raw secret-key bytes |
 | `mldsa::verify_bytes` | Verify ML-DSA-87 with explicit FIPS 204 context; takes a validated `mldsa::PublicKey`, never raw bytes |
 | `sign_mldsa_with_secret_key` | Stateless ML-DSA-87 secret-key signing with explicit FIPS 204 context (hedged by default per FIPS 204 §3.4 — TOB-QRLLIB-6) |
@@ -277,7 +289,7 @@ let key = PrivateKey::from_bytes(&key.to_bytes()?[..])?;          // InvalidFalc
 
 | API | Purpose |
 |-----|---------|
-| `Seed` | 48-byte QRL seed with generation, hex parsing, hashing, and zeroization |
+| `Seed` | 48-byte QRL seed with generation, hex parsing, descriptor-bound key-seed derivation (`SHAKE256(descriptor \|\| seed, n)`), and zeroization |
 | `ExtendedSeed` | Descriptor plus seed bytes for deterministic wallet restoration |
 | `Descriptor` | 3-byte descriptor used in modern QRL address/wallet formats |
 | `WalletType` | Modern wallet algorithm identifier |
