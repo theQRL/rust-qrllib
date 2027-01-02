@@ -39,7 +39,7 @@ Use the published crate:
 
 ```toml
 [dependencies]
-qrllib = "0.1"
+qrllib = "0.2"
 ```
 
 For development against a checkout, use the workspace path instead:

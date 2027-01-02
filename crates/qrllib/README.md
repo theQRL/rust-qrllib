@@ -33,7 +33,7 @@ and the variable-length `Seed::shake256`. Legacy XMSS is unchanged.
 
 ```toml
 [dependencies]
-qrllib = "0.1"
+qrllib = "0.2"
 ```
 
 Sign and verify with ML-DSA-87:

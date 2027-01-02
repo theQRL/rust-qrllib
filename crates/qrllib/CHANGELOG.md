@@ -7,11 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.8](https://github.com/theQRL/rust-qrllib/compare/qrllib-v0.1.7...qrllib-v0.1.8) - 2026-10-20
+## [0.2.0](https://github.com/theQRL/rust-qrllib/compare/qrllib-v0.1.7...qrllib-v0.2.0) - 2027-01-02
+
+### Added
+
+- *(wallet)* [**breaking**] derive key seeds with SHAKE256 over descriptor and seed.
+  `key_seed = SHAKE256(descriptor || wallet_seed, n)`, with n = 32 for
+  ML-DSA-87 and 96 for SPHINCS+-256s. Every wallet derived from a seed,
+  extended seed or mnemonic has different keys and a different address.
+  `Seed::shake256_32` and `Seed::shake256_96` replace `Seed::sha256` and
+  `Seed::shake256`
+- *(ci)* wallet-level cross-verification against go-qrllib v0.12.0
+
+### Fixed
+
+- *(address)* [**breaking**] `get_address` rejects weak ML-DSA-87 public keys
+- *(xmss)* align the rfc8391 bridge with RFC 8391 and bound input sizes
+- replace yanked sha2 crate
 
 ### Other
 
-- update Cargo.toml dependencies
+- dependency updates and parity review
+
+## 0.1.8 - not published
+
+Version 0.1.8 was prepared on 2026-10-20 but never published or tagged. Its
+changes are part of 0.2.0.
 
 ## [0.1.7](https://github.com/theQRL/rust-qrllib/compare/qrllib-v0.1.6...qrllib-v0.1.7) - 2026-10-20
 
